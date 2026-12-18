@@ -5,6 +5,9 @@ on:
     - cron: '23 5 * * 1'   # weekly, before the build cron
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+
 jobs:
   bump:
     runs-on: ubuntu-latest
@@ -13,26 +16,54 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Determine current vs latest ComfyUI
+      - name: Determine current vs latest ComfyUI (and paired Manager)
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           current="$(grep -oP '^ARG COMFYUI_VERSION=\K.*' Dockerfile)"
+          current_mgr="$(grep -oP '^ARG COMFYUI_MANAGER_VERSION=\K.*' Dockerfile)"
           latest_tag="$(gh api repos/Comfy-Org/ComfyUI/releases/latest --jq .tag_name)"
+          if ! [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Refusing unexpected upstream ComfyUI tag format: $latest_tag"
+            exit 1
+          fi
           latest="${latest_tag#v}"
+          latest_mgr="$current_mgr"
+          mgr_req="$(curl -fsSL "https://raw.githubusercontent.com/Comfy-Org/ComfyUI/${latest_tag}/manager_requirements.txt" 2>/dev/null || true)"
+          if [[ "$mgr_req" =~ comfyui_manager==([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then
+            latest_mgr="${BASH_REMATCH[1]}"
+          fi
           echo "current=$current" >> "$GITHUB_OUTPUT"
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "latest_tag=$latest_tag" >> "$GITHUB_OUTPUT"
-          if [ "$current" != "$latest" ]; then echo "changed=1" >> "$GITHUB_OUTPUT"; else echo "changed=0" >> "$GITHUB_OUTPUT"; fi
+          echo "current_mgr=$current_mgr" >> "$GITHUB_OUTPUT"
+          echo "latest_mgr=$latest_mgr" >> "$GITHUB_OUTPUT"
+          if [ "$current" != "$latest" ] || [ "$current_mgr" != "$latest_mgr" ]; then
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Apply bump
         if: steps.check.outputs.changed == '1'
+        env:
+          LATEST_TAG: ${{ steps.check.outputs.latest_tag }}
+          LATEST_VER: ${{ steps.check.outputs.latest }}
+          LATEST_MGR: ${{ steps.check.outputs.latest_mgr }}
         run: |
-          sed -i "s/^ARG COMFYUI_REF=.*/ARG COMFYUI_REF=${{ steps.check.outputs.latest_tag }}/" Dockerfile
-          sed -i "s/^ARG COMFYUI_VERSION=.*/ARG COMFYUI_VERSION=${{ steps.check.outputs.latest }}/" Dockerfile
+          set -euo pipefail
+          [[ "$LATEST_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$LATEST_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$LATEST_MGR" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          sed -i "s/^ARG COMFYUI_REF=.*/ARG COMFYUI_REF=${LATEST_TAG}/" Dockerfile
+          sed -i "s/^ARG COMFYUI_VERSION=.*/ARG COMFYUI_VERSION=${LATEST_VER}/" Dockerfile
+          sed -i "s/^ARG COMFYUI_MANAGER_VERSION=.*/ARG COMFYUI_MANAGER_VERSION=${LATEST_MGR}/" Dockerfile
 
       - name: Require BUMP_TOKEN
         if: steps.check.outputs.changed == '1'
@@ -46,13 +77,13 @@ jobs:
 
       - name: Open PR
         if: steps.check.outputs.changed == '1'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           token: ${{ secrets.BUMP_TOKEN }}
           branch: bump/comfyui-${{ steps.check.outputs.latest }}
           title: "chore: bump ComfyUI to ${{ steps.check.outputs.latest_tag }}"
           body: |
-            Automated bump from ComfyUI ${{ steps.check.outputs.current }} to ${{ steps.check.outputs.latest }}.
+            Automated bump from ComfyUI ${{ steps.check.outputs.current }} to ${{ steps.check.outputs.latest }} (Manager ${{ steps.check.outputs.current_mgr }} → ${{ steps.check.outputs.latest_mgr }}).
             Merging triggers a rebuild + publish of `latest` and the pinned version tags.
           commit-message: "chore: bump ComfyUI to ${{ steps.check.outputs.latest_tag }}"
 
@@ -60,4 +91,8 @@ jobs:
         if: steps.check.outputs.changed == '1'
         env:
           GH_TOKEN: ${{ secrets.BUMP_TOKEN }}
-        run: gh pr merge --auto --squash "bump/comfyui-${{ steps.check.outputs.latest }}"
+          LATEST_VER: ${{ steps.check.outputs.latest }}
+        run: |
+          set -euo pipefail
+          [[ "$LATEST_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh pr merge --auto --squash "bump/comfyui-${LATEST_VER}"

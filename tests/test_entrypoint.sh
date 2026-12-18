@@ -351,7 +351,7 @@ assert_eq "0" "$(grep -c protobuf "$PB_PIP_LOG" 2>/dev/null)" "protobuf already 
 # Below floor (mock python exits 1) -> pip re-installs to the floor.
 mk_pip; mk_py 1; : > "$PB_PIP_LOG"
 PATH="$pbin:$PATH" ensure_protobuf_runtime
-assert_eq "1" "$(grep -c 'protobuf>=6.31.1' "$PB_PIP_LOG")" "protobuf below floor: re-installed to >=6.31.1"
+assert_eq "1" "$(grep -c 'protobuf>=6.33.5' "$PB_PIP_LOG")" "protobuf below floor: re-installed to >=6.33.5"
 
 # PROTOBUF_MIN_VERSION override is honored.
 mk_pip; mk_py 1; : > "$PB_PIP_LOG"
@@ -514,5 +514,74 @@ patch_tts_worker_import_precedence >/dev/null
 assert_true '! grep -q "not in sys.path" "$tts_workers/qwen3_tts_worker.py"' "disabled TTS-Audio-Suite copy: worker patched"
 CUSTOM_NODES_DIR="$workdir/cn_tts_none"; mkdir -p "$CUSTOM_NODES_DIR"
 assert_true 'patch_tts_worker_import_precedence' "no TTS-Audio-Suite -> no error"
+
+# --- Dec 2026 security hardening & new baked packs ---
+assert_eq "helper" "$(baked_node_category ComfyUI-GGUF)"    "ComfyUI-GGUF -> helper"
+assert_eq "audio"  "$(baked_node_category ComfyUI-MMAudio)" "ComfyUI-MMAudio -> audio"
+
+# mmaudio model dir created on boot
+COMFYUI_DIR="$workdir/opt_mmaudio"; CUSTOM_NODES_DIR="$COMFYUI_DIR/custom_nodes"
+create_model_dirs
+assert_true '[ -d "$COMFYUI_DIR/models/mmaudio" ]' "create_model_dirs creates models/mmaudio"
+
+# Manager 4.6: allow_git_url_install and allow_pip_install default False and are env-overridable
+COMFYUI_DIR="$workdir/opt_mgr46"; mkdir -p "$COMFYUI_DIR"
+( unset MANAGER_ALLOW_GIT_URL_INSTALL MANAGER_ALLOW_PIP_INSTALL; MANAGER_SRC="$workdir/none"; seed_manager_config >/dev/null )
+cfg46="$COMFYUI_DIR/user/__manager/config.ini"
+assert_eq "False" "$(sed -n 's/^allow_git_url_install = //p' "$cfg46")" "Manager 4.6 default allow_git_url_install is False"
+assert_eq "False" "$(sed -n 's/^allow_pip_install = //p' "$cfg46")"     "Manager 4.6 default allow_pip_install is False"
+MANAGER_ALLOW_GIT_URL_INSTALL=True MANAGER_ALLOW_PIP_INSTALL=True MANAGER_SRC="$workdir/none" seed_manager_config >/dev/null
+assert_eq "True" "$(sed -n 's/^allow_git_url_install = //p' "$cfg46")"  "MANAGER_ALLOW_GIT_URL_INSTALL overrides"
+assert_eq "True" "$(sed -n 's/^allow_pip_install = //p' "$cfg46")"      "MANAGER_ALLOW_PIP_INSTALL overrides"
+
+# Symlink rejection & opt-outs in install_node_requirements
+secbin="$workdir/secbin"; mkdir -p "$secbin"
+export SEC_LOG="$workdir/sec_reqs.log"
+printf '#!/usr/bin/env bash\necho "pip:$*" >> "%s"\n' "$SEC_LOG" > "$secbin/pip"
+printf '#!/usr/bin/env bash\necho "py:$*" >> "%s"\n' "$SEC_LOG" > "$secbin/python"
+chmod +x "$secbin/pip" "$secbin/python"
+
+CUSTOM_NODES_DIR="$workdir/cn_sec"; NODE_DEPS_STATE_DIR="$workdir/state_sec"
+mkdir -p "$CUSTOM_NODES_DIR/RealPack" "$workdir/outside_pack"
+echo "pkg-real" > "$CUSTOM_NODES_DIR/RealPack/requirements.txt"
+echo "print('real')" > "$CUSTOM_NODES_DIR/RealPack/install.py"
+echo "pkg-evil" > "$workdir/outside_pack/requirements.txt"
+ln -s "$workdir/outside_pack" "$CUSTOM_NODES_DIR/SymlinkPack"
+mkdir -p "$CUSTOM_NODES_DIR/SymlinkFilePack"
+ln -s "$workdir/outside_pack/requirements.txt" "$CUSTOM_NODES_DIR/SymlinkFilePack/requirements.txt"
+ln -s "$CUSTOM_NODES_DIR/RealPack/install.py"  "$CUSTOM_NODES_DIR/SymlinkFilePack/install.py"
+
+: > "$SEC_LOG"
+PATH="$secbin:$PATH" install_node_requirements >/dev/null
+assert_true 'grep -q "RealPack/requirements.txt" "$SEC_LOG"'     "regular pack requirements installed"
+assert_true 'grep -q "py:install.py" "$SEC_LOG"'                 "regular pack install.py run by default"
+assert_true '! grep -q "SymlinkPack" "$SEC_LOG"'                 "symlinked pack dir rejected"
+assert_true '! grep -q "SymlinkFilePack" "$SEC_LOG"'             "symlinked requirements.txt and install.py rejected"
+
+# ALLOW_RUNTIME_INSTALL_PY=0 skips install.py while still installing requirements.txt
+NODE_DEPS_STATE_DIR="$workdir/state_noinst"; : > "$SEC_LOG"
+PATH="$secbin:$PATH" ALLOW_RUNTIME_INSTALL_PY=0 install_node_requirements >/dev/null
+assert_true 'grep -q "RealPack/requirements.txt" "$SEC_LOG"'     "ALLOW_RUNTIME_INSTALL_PY=0 keeps requirements.txt"
+assert_true '! grep -q "py:install.py" "$SEC_LOG"'               "ALLOW_RUNTIME_INSTALL_PY=0 skips install.py"
+
+# DISABLE_RUNTIME_NODE_REQS=1 skips the entire on-boot install loop
+NODE_DEPS_STATE_DIR="$workdir/state_disabled"; : > "$SEC_LOG"
+PATH="$secbin:$PATH" DISABLE_RUNTIME_NODE_REQS=1 install_node_requirements >/dev/null
+assert_eq "0" "$(wc -l < "$SEC_LOG")"                            "DISABLE_RUNTIME_NODE_REQS=1 skips all runtime pip/install.py"
+
+# Symlink rejection in boot patches (never overwrite symlink targets as root)
+CUSTOM_NODES_DIR="$workdir/cn_patch_sym"
+mkdir -p "$CUSTOM_NODES_DIR/TTS-Audio-Suite/$(dirname "$moss_rel")" \
+         "$CUSTOM_NODES_DIR/TTS-Audio-Suite/utils/runtimes/workers"
+echo "    SAGE_ATTN_AVAILABLE = True" > "$workdir/outside_moss.py"
+echo "if str(PROJECT_ROOT) not in sys.path:" > "$workdir/outside_worker.py"
+ln -s "$workdir/outside_moss.py"   "$CUSTOM_NODES_DIR/TTS-Audio-Suite/$moss_rel"
+ln -s "$workdir/outside_worker.py" "$CUSTOM_NODES_DIR/TTS-Audio-Suite/utils/runtimes/workers/sym_worker.py"
+patch_moss_sfx_sage >/dev/null
+patch_tts_worker_import_precedence >/dev/null
+assert_eq "    SAGE_ATTN_AVAILABLE = True" "$(cat "$workdir/outside_moss.py")" \
+    "patch_moss_sfx_sage refuses to overwrite symlink target"
+assert_eq "if str(PROJECT_ROOT) not in sys.path:" "$(cat "$workdir/outside_worker.py")" \
+    "patch_tts_worker_import_precedence refuses to overwrite symlink target"
 
 finish

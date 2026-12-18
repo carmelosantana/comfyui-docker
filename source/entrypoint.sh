@@ -18,8 +18,8 @@ HF_CACHE_DIR="${HF_CACHE_DIR:-$COMFYUI_DIR/models/.cache}"
 
 MODEL_DIRECTORIES=(
     checkpoints clip clip_vision configs controlnet diffusers diffusion_models
-    embeddings gligen hypernetworks loras photomaker style_models text_encoders
-    unet upscale_models vae vae_approx audio_encoders
+    embeddings gligen hypernetworks loras mmaudio photomaker style_models
+    text_encoders unet upscale_models vae vae_approx audio_encoders
 )
 
 create_model_dirs() {
@@ -106,10 +106,18 @@ node_dep_signature() {
 }
 
 install_node_requirements() {
+    if [ "${DISABLE_RUNTIME_NODE_REQS:-0}" = "1" ]; then
+        echo "DISABLE_RUNTIME_NODE_REQS=1 — skipping runtime custom-node dependency installs."
+        return 0
+    fi
     mkdir -p "$NODE_DEPS_STATE_DIR"
-    local dir name reqs inst sig hashfile
+    local dir name reqs inst sig hashfile has_reqs has_inst
     for dir in "$CUSTOM_NODES_DIR"/*; do
         [ -d "$dir" ] || continue
+        if [ -L "$dir" ]; then
+            echo "WARN: skipping symlinked custom node directory: $dir"
+            continue
+        fi
         name="$(basename "$dir")"
         # Skip the v3 Manager (Manager v4 is the pip package) and any *.bak backup left by
         # remove_stale_manager — backups are never loaded, so installing their deps is wasted work.
@@ -118,20 +126,36 @@ install_node_requirements() {
         esac
         reqs="$dir/requirements.txt"
         inst="$dir/install.py"
-        [ -f "$reqs" ] || [ -f "$inst" ] || continue
+        has_reqs=0
+        has_inst=0
+        if [ -L "$reqs" ]; then
+            echo "WARN: skipping symlinked requirements.txt for $name"
+        elif [ -f "$reqs" ]; then
+            has_reqs=1
+        fi
+        if [ -L "$inst" ]; then
+            echo "WARN: skipping symlinked install.py for $name"
+        elif [ -f "$inst" ]; then
+            has_inst=1
+        fi
+        [ "$has_reqs" -eq 1 ] || [ "$has_inst" -eq 1 ] || continue
         # Content signature; changes when a pack's requirements or install.py change.
         sig="$(node_dep_signature "$dir")"
         hashfile="$NODE_DEPS_STATE_DIR/$name.hash"
         if [ "${FORCE_NODE_REQS:-}" != "1" ] && [ -f "$hashfile" ] && [ "$(cat "$hashfile")" = "$sig" ]; then
             continue
         fi
-        if [ -f "$reqs" ]; then
+        if [ "$has_reqs" -eq 1 ]; then
             echo "Installing requirements for $name..."
             pip install --requirement "$reqs" || echo "WARN: requirements install failed for $name (continuing)"
         fi
-        if [ -f "$inst" ]; then
-            echo "Running install.py for $name..."
-            ( cd "$dir" && python install.py ) || echo "WARN: install.py failed for $name (continuing)"
+        if [ "$has_inst" -eq 1 ]; then
+            if [ "${ALLOW_RUNTIME_INSTALL_PY:-1}" = "1" ]; then
+                echo "Running install.py for $name..."
+                ( cd "$dir" && python install.py ) || echo "WARN: install.py failed for $name (continuing)"
+            else
+                echo "Skipping install.py for $name (ALLOW_RUNTIME_INSTALL_PY=${ALLOW_RUNTIME_INSTALL_PY})."
+            fi
         fi
         echo "$sig" > "$hashfile"
     done
@@ -141,10 +165,10 @@ install_node_requirements() {
 # Some user-added packs pin an old protobuf in their requirements.txt (e.g. comfyui-rmbg pins
 # protobuf<6) and downgrade it on every fresh boot. The baked stack — onnx, tensorboard, and packs
 # like WanVideoWrapper's FantasyPortrait — ships generated code targeting protobuf gencode 6.31.1,
-# which raises "incompatible Protobuf Gencode/Runtime versions" at import when the runtime is older.
+# and protobuf <6.33.5 is affected by CVE-2026-0994 (JSON recursion DoS).
 # An image-level pin can't survive the loop, so we correct it here instead of disabling the loop.
 # Runs as root (same as the loop). Cheap no-op when protobuf is already >= the floor or absent.
-PROTOBUF_MIN_VERSION="${PROTOBUF_MIN_VERSION:-6.31.1}"
+PROTOBUF_MIN_VERSION="${PROTOBUF_MIN_VERSION:-6.33.5}"
 ensure_protobuf_runtime() {
     if python - "$PROTOBUF_MIN_VERSION" <<'PY'
 import sys
@@ -169,9 +193,9 @@ PY
 # without touching the others. Adding a baked pack (in the Dockerfile) should add it here too.
 baked_node_category() {
     case "$1" in
-        TTS-Audio-Suite) echo audio ;;
+        TTS-Audio-Suite|ComfyUI-MMAudio) echo audio ;;
         ComfyUI-WanVideoWrapper|ComfyUI-VideoHelperSuite|ComfyUI-Frame-Interpolation) echo video ;;
-        ComfyUI-KJNodes|ComfyUI_essentials|ComfyUI_HuggingFace_Downloader) echo helper ;;
+        ComfyUI-KJNodes|ComfyUI_essentials|ComfyUI_HuggingFace_Downloader|ComfyUI-GGUF) echo helper ;;
         comfyui-ollama) echo llm ;;
         comfyui-advanced-tiling|ComfyUI-Universal-Seamless-Tiles) echo texture ;;
         ComfyUI-Direct3D-S2) echo 3d ;;
@@ -342,9 +366,13 @@ seed_manager_config() {
     # Any other user keys already in the file are left untouched.
     local level="${MANAGER_SECURITY_LEVEL:-normal}"
     local netmode="${MANAGER_NETWORK_MODE:-personal_cloud}"
+    local allow_git="${MANAGER_ALLOW_GIT_URL_INSTALL:-False}"
+    local allow_pip="${MANAGER_ALLOW_PIP_INSTALL:-False}"
     _set_ini_key "$dest" security_level "$level"
     _set_ini_key "$dest" network_mode "$netmode"
-    echo "Manager config enforced at $dest (security_level=$level, network_mode=$netmode)."
+    _set_ini_key "$dest" allow_git_url_install "$allow_git"
+    _set_ini_key "$dest" allow_pip_install "$allow_pip"
+    echo "Manager config enforced at $dest (security_level=$level, network_mode=$netmode, allow_git_url_install=$allow_git, allow_pip_install=$allow_pip)."
     align_manager_channel "$dest"
 }
 
@@ -410,14 +438,15 @@ patch_moss_sfx_sage() {
     local moss="engines/moss_soundeffect_v2/impl/moss_soundeffect_v2/diffsynth"
     local root f patched
     for root in "$CUSTOM_NODES_DIR/TTS-Audio-Suite" "$CUSTOM_NODES_DIR/.disabled/TTS-Audio-Suite"; do
+        [ -d "$root" ] && [ ! -L "$root" ] || continue
         f="$root/$moss/models/wan_video_dit.py"
-        if [ -f "$f" ] && grep -q '^    SAGE_ATTN_AVAILABLE = True$' "$f"; then
+        if [ -f "$f" ] && [ ! -L "$f" ] && grep -q '^    SAGE_ATTN_AVAILABLE = True$' "$f"; then
             patched="$(sed 's/^    SAGE_ATTN_AVAILABLE = True$/    SAGE_ATTN_AVAILABLE = False  # comfyui-docker: sageattn breaks fullgraph torch.compile/' "$f")"
             printf '%s\n' "$patched" > "$f"
             echo "Patched MOSS-SoundEffect v2 to use SDPA instead of SageAttention: $f"
         fi
         f="$root/$moss/pipelines/wan_audio.py"
-        if [ -f "$f" ] && grep -q '^@torch.compile(options={"triton.cudagraphs": True}, fullgraph=True)$' "$f"; then
+        if [ -f "$f" ] && [ ! -L "$f" ] && grep -q '^@torch.compile(options={"triton.cudagraphs": True}, fullgraph=True)$' "$f"; then
             patched="$(sed 's/^@torch.compile(options={"triton.cudagraphs": True}, fullgraph=True)$/@torch.compile(options={"triton.cudagraphs": False}, fullgraph=True)  # comfyui-docker: cudagraphs need the native allocator, not cudaMallocAsync/' "$f")"
             printf '%s\n' "$patched" > "$f"
             echo "Patched MOSS-SoundEffect v2 to disable Inductor cudagraphs: $f"
@@ -435,8 +464,9 @@ patch_moss_sfx_sage() {
 patch_tts_worker_import_precedence() {
     local root f patched
     for root in "$CUSTOM_NODES_DIR/TTS-Audio-Suite" "$CUSTOM_NODES_DIR/.disabled/TTS-Audio-Suite"; do
+        [ -d "$root" ] && [ ! -L "$root" ] || continue
         for f in "$root"/utils/runtimes/workers/*_worker.py; do
-            if [ -f "$f" ] && grep -q '^if str(PROJECT_ROOT) not in sys.path:$' "$f"; then
+            if [ -f "$f" ] && [ ! -L "$f" ] && grep -q '^if str(PROJECT_ROOT) not in sys.path:$' "$f"; then
                 patched="$(sed 's/^if str(PROJECT_ROOT) not in sys.path:$/if True:  # comfyui-docker: suite utils first (TTS-Audio-Suite #366)/' "$f")"
                 printf '%s\n' "$patched" > "$f"
                 echo "Patched TTS worker import precedence: $f"

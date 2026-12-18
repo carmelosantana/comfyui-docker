@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Security & Supply Chain
+- **Upgrade ComfyUI-Manager `4.2.2` → `4.6`** (`4f43344`), addressing all seven 2026-12-17 security advisories (including `GHSA-wr38-g54r-qrc8` node file overwrite and `GHSA-rc53-9549-hj7m` SSRF). Entrypoint and `source/manager-config.ini` now enforce `allow_git_url_install = False` and `allow_pip_install = False` by default (env-overridable via `MANAGER_ALLOW_GIT_URL_INSTALL` / `MANAGER_ALLOW_PIP_INSTALL`).
+- **Harden default compose network binding:** all compose files now bind `${COMFYUI_BIND_HOST:-127.0.0.1}:${COMFYUI_PORT:-8188}:8188` by default so unauthenticated ComfyUI/Manager APIs are never exposed unintentionally (set `COMFYUI_BIND_HOST` for trusted LAN/TrueNAS deployments).
+- **Upgrade `ComfyUI-VideoHelperSuite` `1.7.9` → `1.7.11`** (`079c7abc85`, 2026-12-17): hardens video format widget validation and output path containment. *Upgrading:* remove/replace any pre-existing `custom_nodes/ComfyUI-VideoHelperSuite` directory so the hardened version re-seeds.
+- **Harden `source/entrypoint.sh`:** reject symlinked pack directories, `requirements.txt`, `install.py`, and boot-patch targets; add `DISABLE_RUNTIME_NODE_REQS=1` and `ALLOW_RUNTIME_INSTALL_PY=0` controls; raise `PROTOBUF_MIN_VERSION` floor from `6.31.1` → `6.33.5` (`CVE-2026-0994`).
+- **Pin mutable build inputs & enforce CVE floors:** pin both PyTorch base images by immutable `@sha256` manifest digest, upgrade `pip==26.3.1` across all stages (`CVE-2026-13346`, `CVE-2026-8643`), pin direct Python packages, enforce CVE-patched floors (`aiohttp>=3.14.4`, `Pillow>=13.0.0`, `urllib3>=2.8.0`, `cryptography>=50.0.0`, `protobuf>=6.33.5`, `diffusers>=0.38.0`, `onnx==1.22.0`), and verify `transformers` + `huggingface_hub` compatibility at build time.
+- **Harden `nodes/ComfyUI-Direct3D-S2/nodes.py`:** compute weight SHA256 hashes *before* calling `Direct3DS2Pipeline.from_pretrained`.
+- **Harden GitHub Actions CI:** pin all actions to full 40-char commit SHAs (upgrading off deprecated Node 20), set `persist-credentials: false`, split PR validation (read-only `permissions: { contents: read }`, read-only GHA cache) from publish jobs (`provenance: mode=max`, `sbom: true`), disable cache on weekly security rebuilds, validate upstream release tags via regex + `env:` in `bump.yml` (fixing shell injection risk), sync paired `COMFYUI_MANAGER_VERSION`, assert exact Manager version in smoke tests, and run shell unit tests in CI.
+- Document December 2026 CVE findings (including PyTorch 2.9.1 `CVE-2026-24747` untrusted-checkpoint guidance and PyTorch 2.15.0 migration notes) in `docs/research/cve-review-2026-12.md`.
+
+### Audio, Image & Core Upgrades
+- **Bump ComfyUI `v0.46.0` → `v0.49.0`** (`81ede54`), unlocking native **ACE Music V1 Flash** (editable songs), **YuE2** 38-layer checkpoint depth fix, **Ideogram 4.6** local generation/editing + Snapback, **BiRefNet-v2**, **native `SeamlessTiling`/`SeamlessTilingVAE`**, `--fast diffusion_graphs`, and **Spark** (`BlockSparseAttention`).
+- **Upgrade `TTS-Audio-Suite` `v5.6.0` (`871c97fd`) → `v6.1.0` (`4f8510a4`, 22 engines):** adds GigaAM ASR, ZONOS3-Mini, TADA, IndexTTS 2.5, Higgs Audio v3, Fish Audio S2 Pro, Dots TTS, DramaBox, OmniVoice, fixes `#366`, and removes `gradio-client` (which downgraded `huggingface-hub` to 1.x and broke ComfyUI v0.47/v0.48 bumps). *Upgrading:* back up custom voices/configs and move existing `custom_nodes/TTS-Audio-Suite` aside so v6.1.0 re-seeds cleanly.
+- **Bake `kijai/ComfyUI-MMAudio` (MIT, `8eaeb72`) into the `-sage` video image** (seeded under `SEED_AUDIO_NODES`) for synchronized video-to-audio / Foley generation (user-supplied CC BY-NC weights under `models/mmaudio`).
+- **Bake `city96/ComfyUI-GGUF` (Apache-2.0, `6ea2651`) into `base`** (seeded under `SEED_HELPER_NODES`, zero new heavy Python deps) for 24 GB GGUF quantized image/video models.
+- **Refresh baked creator packs** to vetted Dec 2026 commits: `ComfyUI-KJNodes` (`01cec8f`), `ComfyUI-WanVideoWrapper` v1.4.8 (`a7439db`), `ComfyUI-Frame-Interpolation` (`1dc610d`), `ComfyUI_HuggingFace_Downloader` v1.42.8 (`3a213c0`).
+- Add `tests/check_audio_image_nodes.py` smoke test covering v0.49.0 audio/image/tiling/GGUF (+ `-sage` MMAudio) nodes, and save full workflow/model research in `docs/research/audio-image-3090-2026-12.md`.
+
+### RTX 3090 24 GB Optimizations
+- Remove ineffective `PYTORCH_ALLOC_CONF=expandable_segments:True` from the 3090 compose samples and `.env.example` (ComfyUI's automatic `cudaMallocAsync` on PyTorch 2.9.1 reads `PYTORCH_CUDA_ALLOC_CONF` and does not implement expandable segments).
+- Update `docs/gpu-settings.md` with verified ComfyUI `v0.49.0` RTX 3090 guidance (automatic DynamicVRAM/AIMDO/async-offload/`comfy-kitchen` CUDA backend, INT8 ConvRot & GGUF preference on Ampere `sm_86`, opt-in `--cuda-malloc --fast diffusion_graphs`, `BlockSparseAttention` Spark, and the diagnostic `--disable-cuda-malloc` + `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` recipe).
+- Known issue (folded from `docs/d3ds2-known-issue`): Direct3D-S2 1024 jobs still OOM on the 24 GB 3090 inside ComfyUI due to `cudaMallocAsync` fragmentation (~15.9 GiB allocated vs 23.7 GiB reserved). See the README's Direct3D-S2 section.
+
 - Fix Direct3D-S2 running out of VRAM inside ComfyUI on the 24 GB 3090 (the first in-ComfyUI run,
   v26.10.18, peaked at 22 GiB allocated and failed in the 512-stage refiner). `ImageToMesh` now keeps
   only the running stage's models on the GPU and parks the rest in CPU RAM, instead of holding all

@@ -199,11 +199,12 @@ class Direct3DS2ModelLoader:
         # .ckpt pickles with torch.load(weights_only=True).
         snapshot = snapshot_download(WEIGHTS_REPO, revision=WEIGHTS_REF, allow_patterns=[f"{version}/*"])
         weights_dir = os.path.join(snapshot, version)
+        # Hash every checkpoint file BEFORE deserializing them into PyTorch.
+        weights = {name: sha256_file(os.path.join(weights_dir, name)) for name in WEIGHT_FILES}
         with pinned_dinov2():
             pipeline = Direct3DS2Pipeline.from_pretrained(weights_dir)
         # Held in CPU RAM; ImageToMesh moves it to the GPU only for the run.
         pipeline.to("cpu")
-        weights = {name: sha256_file(os.path.join(weights_dir, name)) for name in WEIGHT_FILES}
         dinov2 = os.path.join(torch.hub.get_dir(), "checkpoints", DINOV2_CHECKPOINT)
         if os.path.isfile(dinov2):
             weights[DINOV2_CHECKPOINT] = sha256_file(dinov2)

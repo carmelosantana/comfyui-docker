@@ -13,12 +13,15 @@ services:
     environment:
       USER_ID: "${USER_ID:-1000}"
       GROUP_ID: "${GROUP_ID:-1000}"
-      PYTORCH_ALLOC_CONF: "expandable_segments:True"
-      # ComfyUI-Manager v4 API posture (enforced into config.ini each boot). personal_cloud+normal
-      # unlocks node/model installs for ComfyUI-MCP on this 0.0.0.0 LAN box; set network_mode=public
-      # to lock down if the box is ever exposed publicly.
+      # ComfyUI automatically enables cudaMallocAsync on torch 2.9+cu130; leave allocator env vars
+      # unset by default (expandable_segments only applies with --disable-cuda-malloc — see docs/gpu-settings.md).
+      # ComfyUI-Manager v4.6 API posture (enforced into config.ini each boot). personal_cloud+normal
+      # unlocks registry installs/model downloads for ComfyUI-MCP while keeping arbitrary git-URL and
+      # pip installs OFF by default. Set network_mode=public and security_level=strong to lock down.
       MANAGER_NETWORK_MODE: "${MANAGER_NETWORK_MODE:-personal_cloud}"
       MANAGER_SECURITY_LEVEL: "${MANAGER_SECURITY_LEVEL:-normal}"
+      MANAGER_ALLOW_GIT_URL_INSTALL: "${MANAGER_ALLOW_GIT_URL_INSTALL:-False}"
+      MANAGER_ALLOW_PIP_INSTALL: "${MANAGER_ALLOW_PIP_INSTALL:-False}"
       # Lazy-download caches for model weights (TTS engines, HuggingFace, torch hub). Kept inside
       # the models mount so first-use downloads survive a container recreate. Override to relocate.
       HF_HOME: "${HF_HOME:-/opt/comfyui/models/.cache/huggingface}"
@@ -29,7 +32,7 @@ services:
       PIP_CACHE_DIR: "${PIP_CACHE_DIR:-/opt/comfyui/models/.cache/pip}"
       # Baked node packs are seeded into custom_nodes on boot, ON BY DEFAULT. Set SEED_BAKED_NODES=0
       # to disable all seeding, or a category flag to 0 to skip just that group (audio=TTS,
-      # video=Wan/VideoHelper/Frame-Interpolation, helper=KJNodes/essentials/HF-Downloader).
+      # video=Wan/VideoHelper/Frame-Interpolation, helper=KJNodes/essentials/HF-Downloader/GGUF).
       SEED_BAKED_NODES: "${SEED_BAKED_NODES:-1}"
       SEED_AUDIO_NODES: "${SEED_AUDIO_NODES:-1}"
       SEED_VIDEO_NODES: "${SEED_VIDEO_NODES:-1}"
@@ -37,7 +40,9 @@ services:
       SEED_LLM_NODES: "${SEED_LLM_NODES:-1}"
       SEED_TEXTURE_NODES: "${SEED_TEXTURE_NODES:-1}"
     ports:
-      - "8188:8188"
+      # Default binds loopback for safety. On a trusted private LAN / TrueNAS, set COMFYUI_BIND_HOST
+      # to your LAN IP (or 0.0.0.0 behind a firewall or authenticated reverse proxy).
+      - "${COMFYUI_BIND_HOST:-127.0.0.1}:${COMFYUI_PORT:-8188}:8188"
     volumes:
       - ${MODELS_PATH:-/mnt/Data/ComfyUI/models}:/opt/comfyui/models:rw
       - ${CUSTOM_NODES_PATH:-/mnt/Data/ComfyUI/custom_nodes}:/opt/comfyui/custom_nodes:rw
