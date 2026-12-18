@@ -1,7 +1,7 @@
 # EXTRA node packs to git-clone into custom_nodes on first boot when BOOTSTRAP_NODES=1.
 # Format: <git-url> [<git-ref>]   (ref optional; blank = default branch)
 #
-# NOTE: the core creator packs below are now BAKED into the image and seeded automatically
+# NOTE: the core creator packs below are BAKED into the image and seeded automatically
 # (see the README "What's baked into the image" + the SEED_*_NODES flags) — you do NOT need
 # BOOTSTRAP_NODES for them. They are listed here (commented out) only for reference; a runtime
 # clone would be skipped anyway because the baked copy already exists in custom_nodes.
@@ -9,7 +9,15 @@
 #   https://github.com/kijai/ComfyUI-WanVideoWrapper        (baked: SEED_VIDEO_NODES)
 #   https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite (baked: SEED_VIDEO_NODES)
 #   https://github.com/diodiogod/TTS-Audio-Suite             (baked: SEED_AUDIO_NODES)
+#   https://github.com/kijai/ComfyUI-MMAudio                 (baked in -sage only: SEED_AUDIO_NODES)
 #   https://github.com/jnxmx/ComfyUI_HuggingFace_Downloader  (baked: SEED_HELPER_NODES)
+#   https://github.com/city96/ComfyUI-GGUF                   (baked: SEED_HELPER_NODES)
 #   https://github.com/stavsap/comfyui-ollama                (baked: SEED_LLM_NODES)
+#
+# Optional audio packs (NOT baked by default — pin a reviewed commit before uncommenting; check
+# model weight licenses separately):
+#   https://github.com/benjiyaya/HeartMuLa_ComfyUI fdb53c41fd7cc21e281bd5f170bb360ae1daa3b9       # Apache-2.0 music/lyrics
+#   https://github.com/Saganaki22/ComfyUI-Ming-3-tts 1b154ead25d22bea6457f79cee26ed80afb45052     # MIT low-VRAM expressive TTS
+#   https://github.com/phazei/ComfyUI-HunyuanVideo-Foley afd2960b8ad9036a9f55a15daf514112ff68e010 # Tencent territory-restricted Foley
 #
 # Add your own extra packs below, one git URL per line, then set BOOTSTRAP_NODES=1:

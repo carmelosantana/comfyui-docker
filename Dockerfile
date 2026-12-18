@@ -3,23 +3,28 @@
 ARG PYTORCH_VERSION=2.9.1
 ARG CUDA_VERSION=13.0
 ARG CUDNN_VERSION=9
+# Pinned by immutable manifest digest (checked 2026-12-18 via `docker buildx imagetools inspect`).
+ARG BASE_RUNTIME_DIGEST=sha256:60f22fb80755fd0b470fb47928dbd55816aa9f847edd95cf43c93253507a9ddf
+ARG BASE_DEVEL_DIGEST=sha256:d8d98ebdc7006e495d263d8734eb7bb2d19803419d9315159fe15c62d5bad1bd
 
 # ---------------------------------------------------------------------------
 # base — the published default image (runtime; no compilers). Behavior-identical
 # to the pre-multistage image; `--target base` builds it.
 # ---------------------------------------------------------------------------
-FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION}-runtime AS base
+FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION}-runtime@${BASE_RUNTIME_DIGEST} AS base
 
-# ComfyUI is pinned by a ref (tag like "v0.29.0" or a commit SHA); Manager is pinned by a tag (v4+).
-ARG COMFYUI_REF=v0.46.0
-ARG COMFYUI_MANAGER_VERSION=4.2.2
+# ComfyUI is pinned by a ref (tag like "v0.49.0" or a commit SHA); Manager is pinned by a tag (v4+).
+# Manager 4.6 fixes seven 2026-12-17 GHSAs (including GHSA-wr38-g54r-qrc8 & GHSA-rc53-9549-hj7m).
+ARG COMFYUI_REF=v0.49.0
+ARG COMFYUI_MANAGER_VERSION=4.6
 
 # Keep COMFYUI_VERSION as an alias so CI version-extraction and image labels stay stable.
-ARG COMFYUI_VERSION=0.46.0
+ARG COMFYUI_VERSION=0.49.0
 
 # The base image's pip rejects pixeloe's platform_release marker on suffixed Linux
-# kernels (e.g. GitHub's 6.17.0-1022-azure). Newer vendored packaging handles it.
-ARG PIP_VERSION=26.2.1
+# kernels (e.g. GitHub's 6.17.0-1022-azure). Newer vendored packaging handles it; 26.3.1
+# (2026-12-10) also clears CVE-2026-13346 and CVE-2026-8643.
+ARG PIP_VERSION=26.3.1
 
 RUN apt-get update --assume-yes && \
     apt-get install --assume-yes --no-install-recommends \
@@ -62,30 +67,36 @@ RUN pip install /opt/comfyui-manager
 # Common heavy deps used by many video/vision node packs, baked so they survive a container
 # recreate (the conda env is not a mount). Per-pack extras still install on boot via the
 # entrypoint. opencv-python-headless (no GUI libs) provides cv2 for a headless server.
+# Pinned to vetted releases (>24h cooldown as of 2026-12-18).
 RUN pip install --no-cache-dir \
-    accelerate \
-    opencv-python-headless \
-    transformers \
-    deepdiff \
-    ollama
+    "accelerate==1.16.0" \
+    "opencv-python-headless==5.1.0.95" \
+    "transformers==5.27.1" \
+    "deepdiff==9.3.0" \
+    "ollama==0.6.0"
 
 # Additional common deps for the baked creator toolset (video/vision/audio packs + HF CLI).
 RUN pip install --no-cache-dir \
-    imageio-ffmpeg \
-    onnxruntime \
-    "huggingface_hub[cli]"
+    "imageio-ffmpeg==0.8.2" \
+    "onnxruntime==1.32.0" \
+    "huggingface_hub[cli]==2.8.0"
 
 # --- Baked creator node packs -------------------------------------------------------------------
 # Staged OUTSIDE custom_nodes (a runtime bind mount that would shadow them). The entrypoint seeds
-# them into the live mount on boot. Pins resolved 2026-07-29 via `git ls-remote <repo> HEAD`.
-ARG KJNODES_REF=827fe6ee0ed7348d8daa988ed852bedf1272380c
-ARG FRAME_INTERP_REF=26545cc2dd95bc3d27f056016300673bdeee78f5
+# them into the live mount on boot. Pins vetted 2026-12-18 (all >24h cooldown).
+ARG KJNODES_REF=01cec8f4519e35fdbd4f3e40c8e72bcf3fe692db
+ARG FRAME_INTERP_REF=1dc610da0a3785753c8746eea1ffda77db1b2665
 ARG ESSENTIALS_REF=9d9f4bedfc9f0321c19faf71855e228c93bd0dc9
-ARG TTS_SUITE_REF=871c97fd9962fc7ffc2e0f6d9868bb5d5e6c5d46
-ARG WANVIDEO_REF=088128b224242e110d3906c6750e9a3a348a659b
-ARG VHS_REF=4ee72c065db22c9d96c2427954dc69e7b908444b
-ARG HF_DOWNLOADER_REF=2bba5db6a52479e8ad465dbade19dd0da0784bd3
+# TTS-Audio-Suite v6.1.0 (2026-12-12): 22 engines, fixes #366 and removes gradio-client (which
+# previously downgraded huggingface-hub to 1.x and broke transformers 5.27+).
+ARG TTS_SUITE_REF=4f8510a4692914bc991db3ce18224794f3fa90ce
+ARG WANVIDEO_REF=a7439db30bed0c5b5fa437d77ae8a7bb220dfd00
+# VideoHelperSuite v1.7.11 (2026-12-17T01:00Z): hardens format widget validation & output containment.
+ARG VHS_REF=079c7abc852394afeec2f516696b13372e23fb35
+ARG HF_DOWNLOADER_REF=3a213c014699e33c96cec4cfd4c3fd9756821155
 ARG OLLAMA_NODES_REF=6db7560576e5a59488708e6be13e07b5aba2432a
+# ComfyUI-GGUF (Apache-2.0): GGUF loaders for 24 GB RTX 3090 image/video quants; deps already in base.
+ARG GGUF_REF=6ea2651e7df66d7585f6ffee804b20e92fb38b8a
 
 RUN mkdir -p /opt/comfyui-baked-nodes && cd /opt/comfyui-baked-nodes && \
     git clone https://github.com/kijai/ComfyUI-KJNodes.git ComfyUI-KJNodes && \
@@ -103,7 +114,9 @@ RUN mkdir -p /opt/comfyui-baked-nodes && cd /opt/comfyui-baked-nodes && \
     git clone https://github.com/diodiogod/TTS-Audio-Suite.git TTS-Audio-Suite && \
     git -C TTS-Audio-Suite checkout "${TTS_SUITE_REF}" && \
     git clone https://github.com/stavsap/comfyui-ollama.git comfyui-ollama && \
-    git -C comfyui-ollama checkout "${OLLAMA_NODES_REF}"
+    git -C comfyui-ollama checkout "${OLLAMA_NODES_REF}" && \
+    git clone https://github.com/city96/ComfyUI-GGUF.git ComfyUI-GGUF && \
+    git -C ComfyUI-GGUF checkout "${GGUF_REF}"
 
 # The video/helper/downloader packs install cleanly with plain pip (mostly wheels; several deps are
 # already present from the heavy-deps layer above). Frame-Interpolation uses the no-cupy requirements
@@ -115,31 +128,38 @@ RUN pip install --no-cache-dir \
         -r /opt/comfyui-baked-nodes/ComfyUI-WanVideoWrapper/requirements.txt \
         -r /opt/comfyui-baked-nodes/ComfyUI-VideoHelperSuite/requirements.txt \
         -r /opt/comfyui-baked-nodes/ComfyUI_HuggingFace_Downloader/requirements.txt \
-        -r /opt/comfyui-baked-nodes/comfyui-ollama/requirements.txt
+        -r /opt/comfyui-baked-nodes/comfyui-ollama/requirements.txt \
+        -r /opt/comfyui-baked-nodes/ComfyUI-GGUF/requirements.txt
 
 # TTS-Audio-Suite's requirements.txt explicitly defers to install.py for conflict resolution
 # (--no-deps installs, numpy/opencv pinning, engine bundling). Install the safe requirements first,
-# then run install.py to bake the full engine dep set (ChatterBox/F5/Higgs/IndexTTS-2/CosyVoice3/RVC).
+# then run install.py to bake the full engine dep set (ChatterBox/F5/Higgs v3/Fish S2/IndexTTS 2.5/
+# Qwen3-TTS/CosyVoice3/TADA/ZONOS3-Mini/MOSS-TTS+SFX/RVC).
 RUN pip install --no-cache-dir -r /opt/comfyui-baked-nodes/TTS-Audio-Suite/requirements.txt
-RUN cd /opt/comfyui-baked-nodes/TTS-Audio-Suite && python install.py
+RUN cd /opt/comfyui-baked-nodes/TTS-Audio-Suite && COMFYUI_PATH=/opt/comfyui PYTHONPATH=/opt/comfyui python install.py
 
-# Guard: TTS install.py reshapes shared deps (numpy/opencv/etc). Fail the build if it broke torch.
-RUN python -c "import torch, torchaudio; print('torch', torch.__version__, 'torchaudio', torchaudio.__version__)"
-
-# Pin onnx to stop a protobuf gencode<->runtime skew. onnx and protobuf are both unpinned
-# transitives (onnx arrives via s3tokenizer, pulled by TTS ChatterBox's install.py), so each
-# rebuild resolves them independently. One unlucky pairing shipped onnx 1.18 (protobuf gencode
-# 6.31.1) against a protobuf runtime held back to 5.29.6, so `import onnx` raised VersionError.
-# TTS's UnifiedTTSTextNode swallows that and returns a SILENT track (job "succeeds" with no
-# speech); WanVideoWrapper FantasyPortrait and comfyui-rmbg hit the same error at boot. Pin onnx
-# to a current release whose generated code carries no runtime-version guard, so it imports
-# against whatever protobuf resolves to and the skew cannot recur. The import guard below IS the
-# acceptance test, enforced at build time (fails the build on any regression).
-RUN pip install --no-cache-dir "onnx==1.22.0" && \
-    python -c "import onnx, onnx.onnx_ml_pb2, s3tokenizer; print('onnx', onnx.__version__)"
-
-# Guard: comfyui-ollama's deps (ollama client + dotenv) must be importable in the baked env.
-RUN python -c "import ollama, dotenv; print('comfyui-ollama deps import OK')"
+# Guard: TTS install.py reshapes shared deps (numpy/opencv/etc). Enforce CVE-patched floors and
+# pin onnx==1.22.0 (stops protobuf gencode<->runtime skew and clears 7 ONNX CVEs through 1.21.x),
+# then verify critical runtime imports and version floors at build time so regressions fail fast.
+RUN pip install --no-cache-dir \
+        "onnx==1.22.0" \
+        "protobuf>=6.33.5" \
+        "aiohttp>=3.14.4" \
+        "Pillow>=13.0.0" \
+        "urllib3>=2.8.0" \
+        "cryptography>=50.0.0" \
+        "diffusers>=0.38.0" \
+        "transformers>=5.3.0,<6.0.0" \
+        "huggingface_hub>=2.4.0,<3.0" && \
+    python -c "import torch, torchaudio, transformers, huggingface_hub, onnx, onnx.onnx_ml_pb2, s3tokenizer, ollama, dotenv, gguf; \
+from importlib.metadata import version; \
+from packaging.version import Version; \
+floors = {'aiohttp':'3.14.4','Pillow':'13.0.0','urllib3':'2.8.0','cryptography':'50.0.0','protobuf':'6.33.5','diffusers':'0.38.0','onnx':'1.22.0','huggingface-hub':'2.4.0'}; \
+bad = [(p, version(p), f) for p, f in floors.items() if Version(version(p)) < Version(f)]; \
+assert not bad, f'CVE/compat version floor failed: {bad}'; \
+mgr = version('comfyui-manager'); \
+assert mgr == '${COMFYUI_MANAGER_VERSION}', f'Manager version mismatch: {mgr}'; \
+print('guards OK: torch', torch.__version__, 'torchaudio', torchaudio.__version__, 'transformers', transformers.__version__, 'hf_hub', huggingface_hub.__version__, 'onnx', onnx.__version__, 'manager', mgr)"
 
 # Texture tiling packs (seamless/tileable textures). No Python deps (AdvancedTiling's optional `ray`
 # import is guarded), so their own layer leaves the heavy dep layers above cached. Staged under the
@@ -197,13 +217,14 @@ ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]
 # Same torch/python/CUDA ABI as base, plus nvcc + headers. No GPU needed:
 # TORCH_CUDA_ARCH_LIST cross-compiles for sm_86.
 # ---------------------------------------------------------------------------
-FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION}-devel AS sage-build
+FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION}-devel@${BASE_DEVEL_DIGEST} AS sage-build
 
 # Pin: never `main`. Resolved via `git ls-remote thu-ml/SageAttention` at build-plan time.
 # eb615cf = tag v2.2.0 (newest 2.x tag).
 ARG SAGEATTENTION_REF=eb615cf6cf4d221338033340ee2de1c37fbdba4a
 ARG TRITON_VERSION=3.5.1
 ARG SAGE_CUDA_ARCH=8.6
+ARG PIP_VERSION=26.3.1
 
 RUN apt-get update --assume-yes && \
     apt-get install --assume-yes --no-install-recommends \
@@ -212,7 +233,8 @@ RUN apt-get update --assume-yes && \
         ninja-build && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir "triton==${TRITON_VERSION}" build
+RUN python -m pip install --no-cache-dir "pip==${PIP_VERSION}" && \
+    pip install --no-cache-dir "triton==${TRITON_VERSION}" build
 
 RUN git clone https://github.com/thu-ml/SageAttention.git /src/SageAttention && \
     cd /src/SageAttention && \
@@ -232,18 +254,33 @@ RUN pip install --no-cache-dir "setuptools>=62,<75" "wheel>=0.38,<0.44" "packagi
 RUN python -m build --wheel --no-isolation --outdir /wheels
 
 # ---------------------------------------------------------------------------
-# sage — base + the compiled wheel; sage on by default (overridable to 0).
+# sage — base + compiled SageAttention wheel + ComfyUI-MMAudio (video-to-audio Foley).
 # ---------------------------------------------------------------------------
 FROM base AS sage
 
 ARG TRITON_VERSION=3.5.1
+# kijai/ComfyUI-MMAudio (MIT, vetted 2026-12-18): synchronized video-to-audio / Foley for the
+# heavier video container. Weights stay user-supplied (CC BY-NC) under models/mmaudio.
+ARG MMAUDIO_REF=8eaeb72edc3aaf2059b57f2d96a1f6f689f19ae2
 
 COPY --from=sage-build /wheels/*.whl /tmp/wheels/
 RUN pip install --no-cache-dir "triton==${TRITON_VERSION}" /tmp/wheels/*.whl && \
     rm -rf /tmp/wheels
 
-# Guard: confirm the baked-toolset dep changes did not break sageattention import in the sage image.
-RUN python -c "import torch, sageattention; print('sage ok on torch', torch.__version__)"
+# Bake ComfyUI-MMAudio while holding all base package versions via constraints so no base/CVE floor
+# can be downgraded. Refresh baked-node markers so boot skips re-installing MMAudio requirements.
+RUN git clone https://github.com/kijai/ComfyUI-MMAudio.git /opt/comfyui-baked-nodes/ComfyUI-MMAudio && \
+    git -C /opt/comfyui-baked-nodes/ComfyUI-MMAudio checkout "${MMAUDIO_REF}" && \
+    pip list --format=freeze > /tmp/constraints.txt && \
+    pip install --no-cache-dir --constraint /tmp/constraints.txt \
+        -r /opt/comfyui-baked-nodes/ComfyUI-MMAudio/requirements.txt && \
+    rm -f /tmp/constraints.txt && \
+    BAKED_NODES_DIR=/opt/comfyui-baked-nodes \
+    NODE_DEPS_STATE_DIR=/opt/comfyui/.node-deps-state \
+    bash -c 'source /entrypoint.sh && write_baked_node_markers'
+
+# Guard: confirm SageAttention and MMAudio deps import cleanly without regressing base torch/deps.
+RUN python -c "import torch, sageattention, open_clip, timm; print('sage+mmaudio ok on torch', torch.__version__)"
 
 # Swap-and-go: the -sage tag runs with sage attention on. Set to 0 to A/B without a rebuild.
 ENV USE_SAGE_ATTENTION=1
@@ -253,7 +290,7 @@ ENV USE_SAGE_ATTENTION=1
 # (no flash-attn wheel exists for torch 2.9). No GPU needed: everything cross-compiles for the
 # 3090. flash-attn's sm_80 kernels run on sm_86, so only sm_80 is built. torchsparse builds for sm_86.
 # ---------------------------------------------------------------------------
-FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION}-devel AS d3d-build
+FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION}-devel@${BASE_DEVEL_DIGEST} AS d3d-build
 
 # Pins resolved 2026-10-17. flash-attn 2.8.3.post2 is skipped: published 2026-10-14 (too new).
 ARG FLASH_ATTN_VERSION=2.8.3.post1
@@ -261,12 +298,14 @@ ARG DIRECT3D_S2_REF=a1cf235b2881cff04a91900060a9546b40e7ee5d
 ARG D3D_CUDA_ARCH=8.6
 # flash-attn needs several GB of RAM per compile job; raise on a bigger build host.
 ARG D3D_MAX_JOBS=2
+ARG PIP_VERSION=26.3.1
 
 RUN apt-get update --assume-yes && \
     apt-get install --assume-yes --no-install-recommends git build-essential ninja-build && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir ninja packaging psutil einops wheel
+RUN python -m pip install --no-cache-dir "pip==${PIP_VERSION}" && \
+    pip install --no-cache-dir ninja packaging psutil einops wheel
 
 ENV TORCH_CUDA_ARCH_LIST=${D3D_CUDA_ARCH} \
     FLASH_ATTN_CUDA_ARCHS=80 \

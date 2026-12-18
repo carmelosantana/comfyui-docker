@@ -573,6 +573,52 @@ class PinTests(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
+    def test_hashes_weights_before_from_pretrained(self):
+        events = []
+        with tempfile.TemporaryDirectory() as tmp:
+            version = "direct3d-s2-v-1-1"
+            weights_dir = os.path.join(tmp, version)
+            os.makedirs(weights_dir)
+            for fname in nodes.WEIGHT_FILES:
+                with open(os.path.join(weights_dir, fname), "wb") as f:
+                    f.write(fname.encode())
+
+            real_sha = nodes.sha256_file
+
+            def spy_sha(path):
+                events.append(("sha256", os.path.basename(path)))
+                return real_sha(path)
+
+            class SpyPipeline:
+                @classmethod
+                def from_pretrained(cls, path):
+                    events.append(("from_pretrained", path))
+                    return FakePipeline()
+
+            fake_d3d_mod = types.ModuleType("direct3d_s2.pipeline")
+            fake_d3d_mod.Direct3DS2Pipeline = SpyPipeline
+            fake_hf_mod = types.ModuleType("huggingface_hub")
+            fake_hf_mod.snapshot_download = lambda *a, **k: tmp
+
+            saved_mods = {k: sys.modules.get(k) for k in ("direct3d_s2.pipeline", "huggingface_hub")}
+            sys.modules["direct3d_s2.pipeline"] = fake_d3d_mod
+            sys.modules["huggingface_hub"] = fake_hf_mod
+            nodes.sha256_file = spy_sha
+            try:
+                (pipe,) = nodes.Direct3DS2ModelLoader().load(version)
+            finally:
+                nodes.sha256_file = real_sha
+                for k, v in saved_mods.items():
+                    if v is None:
+                        sys.modules.pop(k, None)
+                    else:
+                        sys.modules[k] = v
+
+            load_idx = next(i for i, e in enumerate(events) if e[0] == "from_pretrained")
+            hashed_before = [name for kind, name in events[:load_idx] if kind == "sha256"]
+            self.assertEqual(hashed_before, list(nodes.WEIGHT_FILES))
+            self.assertEqual(set(pipe.provenance["weights"]), set(nodes.WEIGHT_FILES))
+
 
 class SaveMeshTests(unittest.TestCase):
     def test_writes_into_output_dir(self):

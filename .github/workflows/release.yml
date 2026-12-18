@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   dated-release:
     # Only fire when the merged commit is an automated ComfyUI bump. Human merges cut releases manually.
@@ -13,9 +16,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Require BUMP_TOKEN
         env:
@@ -29,6 +33,7 @@ jobs:
       - name: Create dated tag + release
         env:
           GH_TOKEN: ${{ secrets.BUMP_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           base="v$(date -u +%y.%m.%d)"
@@ -39,4 +44,4 @@ jobs:
             tag="${base}.${n}"; n=$((n+1))
           done
           echo "Cutting release $tag"
-          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes
+          gh release create "$tag" --target "$TARGET_SHA" --title "$tag" --generate-notes
