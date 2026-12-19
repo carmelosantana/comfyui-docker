@@ -1,0 +1,8 @@
+#!/bin/sh
+# Git cleans up its own failed clone. Never remove a pre-existing destination.
+for delay in 2 4 8; do
+    git clone "$@" && exit 0
+    echo "Clone failed, retrying in ${delay}s" >&2
+    sleep "$delay"
+done
+exec git clone "$@"
