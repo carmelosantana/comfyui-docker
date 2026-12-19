@@ -8,7 +8,7 @@ if [[ $target == mesh3d ]]; then
 fi
 docker run -d --name smoke -e USE_SAGE_ATTENTION=0 -p 127.0.0.1:8188:8188 "$image" --cpu
 trap 'docker logs smoke; docker rm -f smoke' EXIT
-curl -fsS --retry 60 --retry-delay 5 --retry-connrefused --max-time 10 http://127.0.0.1:8188/ >/dev/null
+curl -fsS --retry 60 --retry-delay 5 --retry-all-errors --retry-max-time 300 --max-time 10 http://127.0.0.1:8188/ >/dev/null
 expected=$(grep -oP '^ARG COMFYUI_MANAGER_VERSION=\K.*' Dockerfile)
 ver=$(docker exec smoke git -C /opt/comfyui-manager describe --tags --always)
 pkg=$(docker exec smoke python -c 'from importlib.metadata import version; print(version("comfyui-manager"))')
