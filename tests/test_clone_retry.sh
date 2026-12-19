@@ -9,6 +9,7 @@ echo "$*" >> "$LOG"
 [[ $1 == clone && $2 == example && $3 == dest ]] || exit 2
 [[ $(grep -c '^clone' "$LOG") -ge $SUCCESS_AT ]] || exit 128
 MOCK
+# shellcheck disable=SC2016
 printf '#!/bin/bash\necho "sleep $1" >> "$LOG"\n' > "$tmp/sleep"
 chmod +x "$tmp/git" "$tmp/sleep"
 SUCCESS_AT=3 source/clone-retry example dest
