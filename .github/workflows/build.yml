@@ -19,6 +19,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
@@ -35,390 +38,114 @@ jobs:
           bash tests/test_entrypoint.sh
           bash tests/test_bootstrap_nodes.sh
           bash tests/test_cleanup_legacy.sh
+          bash tests/test_clone_retry.sh
+          bash tests/test_publish.sh
+          python3 tests/test_smoke_ready.py
 
-  build:
+  validate:
+    if: github.event_name == 'pull_request'
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {check: build, target: base, suffix: ''}
+          - {check: build-sage, target: sage, suffix: '-sage'}
+          - {check: build-3d, target: mesh3d, suffix: '-3d'}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Read version ARGs from Dockerfile
-        id: vers
-        run: |
-          comfyui="$(grep -oP '^ARG COMFYUI_VERSION=\K.*' Dockerfile)"
-          manager="$(grep -oP '^ARG COMFYUI_MANAGER_VERSION=\K.*' Dockerfile)"
-          echo "comfyui=${comfyui}" >> "$GITHUB_OUTPUT"
-          echo "manager=${manager}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build image (load locally for smoke test)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - id: build
+        uses: ./.github/actions/build
         with:
-          context: .
-          target: base
-          load: true
-          no-cache: ${{ github.event_name == 'schedule' }}
-          tags: comfyui-ci:smoke
-          cache-from: type=gha,scope=base
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=base' || '' }}
+          target: ${{ matrix.target }}
+          suffix: ${{ matrix.suffix }}
 
-      - name: Smoke test — boots on :8188, exact Manager version, audio/image/texture/SAM3D nodes
-        env:
-          EXPECTED_MANAGER: ${{ steps.vers.outputs.manager }}
-        run: |
-          docker run -d --name smoke -p 8188:8188 comfyui-ci:smoke --cpu
-          echo "Waiting for ComfyUI to answer on :8188..."
-          for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8188/ >/dev/null 2>&1; then ok=1; break; fi
-            sleep 5
-          done
-          [ "${ok:-}" = "1" ] || { echo "ComfyUI did not start"; docker logs smoke; exit 1; }
-          ver="$(docker exec smoke git -C /opt/comfyui-manager describe --tags --always)"
-          pkg_ver="$(docker exec smoke python -c 'from importlib.metadata import version; print(version("comfyui-manager"))')"
-          echo "Manager git=${ver} pkg=${pkg_ver} expected=${EXPECTED_MANAGER}"
-          [ "${ver#v}" = "${EXPECTED_MANAGER#v}" ] || { echo "Manager git tag mismatch: $ver != $EXPECTED_MANAGER"; docker logs smoke; exit 1; }
-          [ "${pkg_ver#v}" = "${EXPECTED_MANAGER#v}" ] || { echo "Manager package version mismatch: $pkg_ver != $EXPECTED_MANAGER"; docker logs smoke; exit 1; }
-          python3 tests/check_sam3d_nodes.py || { docker logs smoke; exit 1; }
-          python3 tests/check_manager_channel.py || { docker logs smoke; exit 1; }
-          python3 tests/check_texture_nodes.py || { docker logs smoke; exit 1; }
-          python3 tests/check_audio_image_nodes.py || { docker logs smoke; exit 1; }
-          docker rm -f smoke
+  stage:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {check: build, target: base, suffix: ''}
+          - {check: build-sage, target: sage, suffix: '-sage'}
+          - {check: build-3d, target: mesh3d, suffix: '-3d'}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: ./.github/actions/build
+        with:
+          target: ${{ matrix.target }}
+          suffix: ${{ matrix.suffix }}
+      - name: Attest tested image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
   publish:
-    needs: [unit-tests, build]
-    if: github.event_name != 'pull_request'
+    needs: [unit-tests, stage]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-      id-token: write
-      attestations: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Read version ARGs from Dockerfile
-        id: vers
-        run: |
-          comfyui="$(grep -oP '^ARG COMFYUI_VERSION=\K.*' Dockerfile)"
-          echo "comfyui=${comfyui}" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then ver="${GITHUB_REF_NAME#v}"; else ver=""; fi
-          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - run: bash .github/publish.sh main
 
-      - name: Tags & labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=comfyui-${{ steps.vers.outputs.comfyui }},enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha
-            type=raw,value=${{ steps.vers.outputs.ver }},enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=${{ steps.vers.outputs.ver }}-comfyui-${{ steps.vers.outputs.comfyui }},enable=${{ github.ref_type == 'tag' }}
-          labels: |
-            org.opencontainers.image.title=ComfyUI Docker (carmelosantana)
-            org.opencontainers.image.authors=Carmelo Santana <me@carmelosantana.com>
-
-      - name: Build & push
-        id: push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: base
-          push: true
-          provenance: mode=max
-          sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=base
-
-      - name: Attest provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-
-  build-sage:
+  release:
+    if: github.ref_type == 'tag' && github.event_name == 'push'
+    needs: unit-tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: write
+      actions: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Free up disk for the devel image + CUDA build
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          df -h /
-
-      - name: Read version ARGs from Dockerfile
-        id: vers
-        run: |
-          comfyui="$(grep -oP '^ARG COMFYUI_VERSION=\K.*' Dockerfile)"
-          manager="$(grep -oP '^ARG COMFYUI_MANAGER_VERSION=\K.*' Dockerfile)"
-          echo "comfyui=${comfyui}" >> "$GITHUB_OUTPUT"
-          echo "manager=${manager}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build sage image (load locally for smoke test)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          context: .
-          target: sage
-          load: true
-          no-cache: ${{ github.event_name == 'schedule' }}
-          tags: comfyui-ci:sage
-          cache-from: |
-            type=gha,scope=sage
-            type=gha,scope=base
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=sage' || '' }}
-
-      - name: Smoke test — boots on :8188, exact Manager version, sageattention + MMAudio
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Wait for the matching main push if the automatic tag raced it
         env:
-          EXPECTED_MANAGER: ${{ steps.vers.outputs.manager }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker run -d --name smoke-sage -e USE_SAGE_ATTENTION=0 -p 8188:8188 comfyui-ci:sage --cpu
-          echo "Waiting for ComfyUI to answer on :8188..."
-          for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8188/ >/dev/null 2>&1; then ok=1; break; fi
-            sleep 5
+          for attempt in {1..330}; do
+            state=$(gh run list --workflow build.yml --branch main --event push --commit "$GITHUB_SHA" \
+              --limit 1 --json status,conclusion --jq '.[0] | .conclusion // .status // "missing"')
+            case "$state" in
+              success) break ;;
+              missing) if (( attempt >= 3 )); then break; fi ;;
+              queued|in_progress|waiting|pending|requested|"") ;;
+              *) echo "Matching main publish: $state"; exit 1 ;;
+            esac
+            sleep 60
           done
-          [ "${ok:-}" = "1" ] || { echo "ComfyUI did not start"; docker logs smoke-sage; exit 1; }
-          ver="$(docker exec smoke-sage git -C /opt/comfyui-manager describe --tags --always)"
-          pkg_ver="$(docker exec smoke-sage python -c 'from importlib.metadata import version; print(version("comfyui-manager"))')"
-          [ "${ver#v}" = "${EXPECTED_MANAGER#v}" ] || { echo "Manager git tag mismatch: $ver != $EXPECTED_MANAGER"; docker logs smoke-sage; exit 1; }
-          [ "${pkg_ver#v}" = "${EXPECTED_MANAGER#v}" ] || { echo "Manager package version mismatch: $pkg_ver != $EXPECTED_MANAGER"; docker logs smoke-sage; exit 1; }
-          docker exec smoke-sage pip show sageattention
-          docker exec smoke-sage python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('sageattention') else 1)"
-          echo "sageattention present (import/kernel exec validated on the 3090, not CPU CI)"
-          python3 tests/check_sam3d_nodes.py || { docker logs smoke-sage; exit 1; }
-          python3 tests/check_manager_channel.py || { docker logs smoke-sage; exit 1; }
-          python3 tests/check_texture_nodes.py || { docker logs smoke-sage; exit 1; }
-          python3 tests/check_audio_image_nodes.py --sage || { docker logs smoke-sage; exit 1; }
-          docker rm -f smoke-sage
-
-  publish-sage:
-    needs: [unit-tests, build-sage]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Free up disk for publish cache restore
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          df -h /
-
-      - name: Read version ARGs from Dockerfile
-        id: vers
-        run: |
-          comfyui="$(grep -oP '^ARG COMFYUI_VERSION=\K.*' Dockerfile)"
-          echo "comfyui=${comfyui}" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then ver="${GITHUB_REF_NAME#v}"; else ver=""; fi
-          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Tags & labels (sage)
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest-sage,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=comfyui-${{ steps.vers.outputs.comfyui }}-sage,enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha,suffix=-sage
-            type=raw,value=${{ steps.vers.outputs.ver }}-sage,enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=${{ steps.vers.outputs.ver }}-comfyui-${{ steps.vers.outputs.comfyui }}-sage,enable=${{ github.ref_type == 'tag' }}
-          labels: |
-            org.opencontainers.image.title=ComfyUI Docker (carmelosantana) — SageAttention
-            org.opencontainers.image.authors=Carmelo Santana <me@carmelosantana.com>
-
-      - name: Build & push (sage)
-        id: push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: sage
-          push: true
-          provenance: mode=max
-          sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: |
-            type=gha,scope=sage
-            type=gha,scope=base
-
-      - name: Attest provenance (sage)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-
-  build-3d:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Free up disk for the devel image + CUDA build
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          df -h /
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build 3d image (load locally for smoke test)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: mesh3d
-          load: true
-          no-cache: ${{ github.event_name == 'schedule' }}
-          tags: comfyui-ci:3d
-          cache-from: |
-            type=gha,scope=mesh3d
-            type=gha,scope=base
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=mesh3d' || '' }}
-
-      - name: Smoke test — boots on :8188, Direct3D-S2 pack unit tests + node registration
-        run: |
-          docker run --rm --entrypoint python -v "$PWD:/repo:ro" -w /opt/comfyui comfyui-ci:3d \
-            /repo/tests/test_direct3d_s2_nodes.py
-          docker run -d --name smoke-3d -p 8188:8188 comfyui-ci:3d --cpu
-          echo "Waiting for ComfyUI to answer on :8188..."
-          for i in $(seq 1 60); do
-            if curl -fsS http://localhost:8188/ >/dev/null 2>&1; then ok=1; break; fi
-            sleep 5
-          done
-          [ "${ok:-}" = "1" ] || { echo "ComfyUI did not start"; docker logs smoke-3d; exit 1; }
-          python3 tests/check_sam3d_nodes.py || { docker logs smoke-3d; exit 1; }
-          python3 tests/check_texture_nodes.py || { docker logs smoke-3d; exit 1; }
-          python3 tests/check_audio_image_nodes.py || { docker logs smoke-3d; exit 1; }
-          python3 tests/check_direct3d_s2_nodes.py || { docker logs smoke-3d; exit 1; }
-          docker rm -f smoke-3d
-
-  publish-3d:
-    needs: [unit-tests, build-3d]
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Free up disk for publish cache restore
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          df -h /
-
-      - name: Read version ARGs from Dockerfile
-        id: vers
-        run: |
-          comfyui="$(grep -oP '^ARG COMFYUI_VERSION=\K.*' Dockerfile)"
-          echo "comfyui=${comfyui}" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then ver="${GITHUB_REF_NAME#v}"; else ver=""; fi
-          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Tags & labels (3d)
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest-3d,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=comfyui-${{ steps.vers.outputs.comfyui }}-3d,enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha,suffix=-3d
-            type=raw,value=${{ steps.vers.outputs.ver }}-3d,enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=${{ steps.vers.outputs.ver }}-comfyui-${{ steps.vers.outputs.comfyui }}-3d,enable=${{ github.ref_type == 'tag' }}
-          labels: |
-            org.opencontainers.image.title=ComfyUI Docker (carmelosantana) — Direct3D-S2
-            org.opencontainers.image.authors=Carmelo Santana <me@carmelosantana.com>
-
-      - name: Build & push (3d)
-        id: push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: mesh3d
-          push: true
-          provenance: mode=max
-          sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: |
-            type=gha,scope=mesh3d
-            type=gha,scope=base
-
-      - name: Attest provenance (3d)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
+      - run: bash .github/publish.sh "$GITHUB_REF_NAME"

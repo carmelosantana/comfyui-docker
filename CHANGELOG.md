@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### CI
+- Retry Git clones up to four times during Docker builds.
+- Smoke-test staged images by digest and require all variants to pass before promotion. Dated releases reuse the published commit indexes and verify every alias without rebuilding.
+
 ### Security & Supply Chain
 - **Upgrade ComfyUI-Manager `4.2.2` → `4.6`** (`4f43344`), addressing all seven 2026-12-17 security advisories (including `GHSA-wr38-g54r-qrc8` node file overwrite and `GHSA-rc53-9549-hj7m` SSRF). Entrypoint and `source/manager-config.ini` now enforce `allow_git_url_install = False` and `allow_pip_install = False` by default (env-overridable via `MANAGER_ALLOW_GIT_URL_INSTALL` / `MANAGER_ALLOW_PIP_INSTALL`).
 - **Harden default compose network binding:** all compose files now bind `${COMFYUI_BIND_HOST:-127.0.0.1}:${COMFYUI_PORT:-8188}:8188` by default so unauthenticated ComfyUI/Manager APIs are never exposed unintentionally (set `COMFYUI_BIND_HOST` for trusted LAN/TrueNAS deployments).

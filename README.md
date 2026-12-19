@@ -405,6 +405,17 @@ fine-grained PAT stored as the repo secret `BUMP_TOKEN` (Contents + Pull request
 *Settings → General → Allow auto-merge* on, and a branch-protection rule on `main` requiring the
 `build` and `build-sage` checks. Pull requests build + smoke-test but do not push.
 
+On main, CI builds each of base, Sage and 3D once. It pushes temporary
+`candidate-<run-id>` tags to GHCR, pulls each image by digest for CPU smoke
+tests and attests the results. Use the published tags for deployment.
+Only after all three variants pass does CI update `latest`, `latest-sage`,
+`latest-3d`, ComfyUI version tags and commit tags. Weekly builds bypass the cache.
+
+Cut dated releases from a successfully published main commit. A tag such as
+`v26.12.18` copies the three full-commit image indexes to dated aliases without
+rebuilding. CI checks the resulting digests. If a publish fails, rerun failed
+jobs on main first, then on the tag. A tag alone cannot build a missing image.
+
 ## Cleaning up a migrated install
 
 If you bind-mounted an old full ComfyUI install directory, `scripts/cleanup-legacy-comfyui.sh`

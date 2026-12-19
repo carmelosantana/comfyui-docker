@@ -43,11 +43,12 @@ RUN apt-get update --assume-yes && \
         portaudio19-dev && \
     rm -rf /var/cache/apt/archives /var/lib/apt/lists/*
 
-RUN git clone https://github.com/Comfy-Org/ComfyUI.git /opt/comfyui && \
+COPY source/clone-retry /usr/local/bin/clone-retry
+RUN clone-retry https://github.com/Comfy-Org/ComfyUI.git /opt/comfyui && \
     cd /opt/comfyui && \
     git checkout "${COMFYUI_REF}"
 
-RUN git clone https://github.com/Comfy-Org/ComfyUI-Manager.git /opt/comfyui-manager && \
+RUN clone-retry https://github.com/Comfy-Org/ComfyUI-Manager.git /opt/comfyui-manager && \
     cd /opt/comfyui-manager && \
     git checkout "${COMFYUI_MANAGER_VERSION}"
 
@@ -99,23 +100,23 @@ ARG OLLAMA_NODES_REF=6db7560576e5a59488708e6be13e07b5aba2432a
 ARG GGUF_REF=6ea2651e7df66d7585f6ffee804b20e92fb38b8a
 
 RUN mkdir -p /opt/comfyui-baked-nodes && cd /opt/comfyui-baked-nodes && \
-    git clone https://github.com/kijai/ComfyUI-KJNodes.git ComfyUI-KJNodes && \
+    clone-retry https://github.com/kijai/ComfyUI-KJNodes.git ComfyUI-KJNodes && \
     git -C ComfyUI-KJNodes checkout "${KJNODES_REF}" && \
-    git clone https://github.com/Fannovel16/ComfyUI-Frame-Interpolation.git ComfyUI-Frame-Interpolation && \
+    clone-retry https://github.com/Fannovel16/ComfyUI-Frame-Interpolation.git ComfyUI-Frame-Interpolation && \
     git -C ComfyUI-Frame-Interpolation checkout "${FRAME_INTERP_REF}" && \
-    git clone https://github.com/cubiq/ComfyUI_essentials.git ComfyUI_essentials && \
+    clone-retry https://github.com/cubiq/ComfyUI_essentials.git ComfyUI_essentials && \
     git -C ComfyUI_essentials checkout "${ESSENTIALS_REF}" && \
-    git clone https://github.com/kijai/ComfyUI-WanVideoWrapper.git ComfyUI-WanVideoWrapper && \
+    clone-retry https://github.com/kijai/ComfyUI-WanVideoWrapper.git ComfyUI-WanVideoWrapper && \
     git -C ComfyUI-WanVideoWrapper checkout "${WANVIDEO_REF}" && \
-    git clone https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git ComfyUI-VideoHelperSuite && \
+    clone-retry https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git ComfyUI-VideoHelperSuite && \
     git -C ComfyUI-VideoHelperSuite checkout "${VHS_REF}" && \
-    git clone https://github.com/jnxmx/ComfyUI_HuggingFace_Downloader.git ComfyUI_HuggingFace_Downloader && \
+    clone-retry https://github.com/jnxmx/ComfyUI_HuggingFace_Downloader.git ComfyUI_HuggingFace_Downloader && \
     git -C ComfyUI_HuggingFace_Downloader checkout "${HF_DOWNLOADER_REF}" && \
-    git clone https://github.com/diodiogod/TTS-Audio-Suite.git TTS-Audio-Suite && \
+    clone-retry https://github.com/diodiogod/TTS-Audio-Suite.git TTS-Audio-Suite && \
     git -C TTS-Audio-Suite checkout "${TTS_SUITE_REF}" && \
-    git clone https://github.com/stavsap/comfyui-ollama.git comfyui-ollama && \
+    clone-retry https://github.com/stavsap/comfyui-ollama.git comfyui-ollama && \
     git -C comfyui-ollama checkout "${OLLAMA_NODES_REF}" && \
-    git clone https://github.com/city96/ComfyUI-GGUF.git ComfyUI-GGUF && \
+    clone-retry https://github.com/city96/ComfyUI-GGUF.git ComfyUI-GGUF && \
     git -C ComfyUI-GGUF checkout "${GGUF_REF}"
 
 # The video/helper/downloader packs install cleanly with plain pip (mostly wheels; several deps are
@@ -168,9 +169,9 @@ print('guards OK: torch', torch.__version__, 'torchaudio', torchaudio.__version_
 ARG ADVANCED_TILING_REF=3c35bc90400ae53f7e15a15295ffdf1fbeae17cf
 ARG SEAMLESS_TILES_REF=c10836d91f4141d9f69cdd6ed53e40fddd71a869
 RUN cd /opt/comfyui-baked-nodes && \
-    git clone https://github.com/JosefKuchar/ComfyUI-AdvancedTiling.git comfyui-advanced-tiling && \
+    clone-retry https://github.com/JosefKuchar/ComfyUI-AdvancedTiling.git comfyui-advanced-tiling && \
     git -C comfyui-advanced-tiling checkout "${ADVANCED_TILING_REF}" && \
-    git clone https://github.com/OliverCrosby/ComfyUI-Universal-Seamless-Tiles.git ComfyUI-Universal-Seamless-Tiles && \
+    clone-retry https://github.com/OliverCrosby/ComfyUI-Universal-Seamless-Tiles.git ComfyUI-Universal-Seamless-Tiles && \
     git -C ComfyUI-Universal-Seamless-Tiles checkout "${SEAMLESS_TILES_REF}"
 
 # NOTE: the core MiniMax-Music3 / ACE-Step node modules ship *inside* ComfyUI at this pinned
@@ -236,7 +237,8 @@ RUN apt-get update --assume-yes && \
 RUN python -m pip install --no-cache-dir "pip==${PIP_VERSION}" && \
     pip install --no-cache-dir "triton==${TRITON_VERSION}" build
 
-RUN git clone https://github.com/thu-ml/SageAttention.git /src/SageAttention && \
+COPY source/clone-retry /usr/local/bin/clone-retry
+RUN clone-retry https://github.com/thu-ml/SageAttention.git /src/SageAttention && \
     cd /src/SageAttention && \
     git checkout "${SAGEATTENTION_REF}"
 
@@ -269,7 +271,7 @@ RUN pip install --no-cache-dir "triton==${TRITON_VERSION}" /tmp/wheels/*.whl && 
 
 # Bake ComfyUI-MMAudio while holding all base package versions via constraints so no base/CVE floor
 # can be downgraded. Refresh baked-node markers so boot skips re-installing MMAudio requirements.
-RUN git clone https://github.com/kijai/ComfyUI-MMAudio.git /opt/comfyui-baked-nodes/ComfyUI-MMAudio && \
+RUN clone-retry https://github.com/kijai/ComfyUI-MMAudio.git /opt/comfyui-baked-nodes/ComfyUI-MMAudio && \
     git -C /opt/comfyui-baked-nodes/ComfyUI-MMAudio checkout "${MMAUDIO_REF}" && \
     pip list --format=freeze > /tmp/constraints.txt && \
     pip install --no-cache-dir --constraint /tmp/constraints.txt \
@@ -315,7 +317,8 @@ ENV TORCH_CUDA_ARCH_LIST=${D3D_CUDA_ARCH} \
 
 RUN pip wheel --no-cache-dir --no-build-isolation --no-deps "flash-attn==${FLASH_ATTN_VERSION}" -w /wheels
 
-RUN git clone https://github.com/DreamTechAI/Direct3D-S2.git /src/Direct3D-S2 && \
+COPY source/clone-retry /usr/local/bin/clone-retry
+RUN clone-retry https://github.com/DreamTechAI/Direct3D-S2.git /src/Direct3D-S2 && \
     git -C /src/Direct3D-S2 checkout "${DIRECT3D_S2_REF}" && \
     pip wheel --no-cache-dir --no-build-isolation --no-deps /src/Direct3D-S2/third_party/voxelize -w /wheels
 
@@ -329,7 +332,7 @@ ARG TORCHSPARSE_REF=385f5ce8718fcae93540511b7f5832f4e71fd835
 RUN apt-get update --assume-yes && \
     apt-get install --assume-yes --no-install-recommends libsparsehash-dev && \
     rm -rf /var/lib/apt/lists/*
-RUN git clone https://github.com/mit-han-lab/torchsparse.git /src/torchsparse && \
+RUN clone-retry https://github.com/mit-han-lab/torchsparse.git /src/torchsparse && \
     git -C /src/torchsparse checkout "${TORCHSPARSE_REF}" && \
     sed -i '/^import rootpath$/d' /src/torchsparse/torchsparse/nn/functional/conv/utils/collections.py \
         /src/torchsparse/torchsparse/nn/functional/conv/utils/compat.py && \
@@ -374,7 +377,7 @@ RUN ts="$(python -c 'import importlib.util as u, os; print(os.path.dirname(u.fin
 # Upstream has no installable package (no direct3d_s2/__init__.py), so put the pinned checkout on
 # sys.path with a .pth file. Drop the eager remesh import (fill_hole -> utils3d/nvdiffrast,
 # pymeshfix, igraph); the pipeline only reaches it when remesh=True, which the nodes never pass.
-RUN git clone https://github.com/DreamTechAI/Direct3D-S2.git /opt/direct3d-s2 && \
+RUN clone-retry https://github.com/DreamTechAI/Direct3D-S2.git /opt/direct3d-s2 && \
     git -C /opt/direct3d-s2 checkout "${DIRECT3D_S2_REF}" && \
     sed -i '/^from \.fill_hole import postprocess_mesh$/d' /opt/direct3d-s2/direct3d_s2/utils/__init__.py && \
     ! grep -q fill_hole /opt/direct3d-s2/direct3d_s2/utils/__init__.py && \
