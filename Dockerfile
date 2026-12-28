@@ -15,11 +15,11 @@ FROM pytorch/pytorch:${PYTORCH_VERSION}-cuda${CUDA_VERSION}-cudnn${CUDNN_VERSION
 
 # ComfyUI is pinned by a ref (tag like "v0.49.0" or a commit SHA); Manager is pinned by a tag (v4+).
 # Manager 4.6 fixes seven 2026-12-17 GHSAs (including GHSA-wr38-g54r-qrc8 & GHSA-rc53-9549-hj7m).
-ARG COMFYUI_REF=v0.49.0
-ARG COMFYUI_MANAGER_VERSION=4.6
+ARG COMFYUI_REF=v0.50.0
+ARG COMFYUI_MANAGER_VERSION=4.7
 
 # Keep COMFYUI_VERSION as an alias so CI version-extraction and image labels stay stable.
-ARG COMFYUI_VERSION=0.49.0
+ARG COMFYUI_VERSION=0.50.0
 
 # The base image's pip rejects pixeloe's platform_release marker on suffixed Linux
 # kernels (e.g. GitHub's 6.17.0-1022-azure). Newer vendored packaging handles it; 26.3.1
